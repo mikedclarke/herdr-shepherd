@@ -7,6 +7,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-11-27
+
+### Fixed
+
+- **A run cut off by a daemon stop is recorded `interrupted` again.** The
+  startup scan paired a run's `started` record with the record that ended it by
+  the `workspace <id>` wording, but since 0.9.0 agent records name the run's
+  tab (`tab <id>`), so nothing matched and a cut-off run stayed `started` for
+  good. The scan now pairs by the tab, still reads history written in the old
+  wording, and the `interrupted` record names the run's tab.
+
 ## [0.11.1] - 2026-11-17
 
 ### Added

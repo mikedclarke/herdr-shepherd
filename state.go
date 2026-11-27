@@ -320,15 +320,26 @@ func durationSecs(start time.Time) float64 {
 	return math.Round(time.Since(start).Seconds()*1000) / 1000
 }
 
-// workspaceID returns the workspace a record's detail names, if any. Agent
-// records carry it so a started run can be paired with the record that ended
-// it.
-func (r runRecord) workspaceID() string {
-	i := strings.Index(r.Detail, "workspace ")
-	if i < 0 {
-		return ""
+// runRef returns the run a record's detail names, as "tab <id>" or, in
+// records written before runs opened in tabs, "workspace <id>"; empty when it
+// names neither. Agent records carry it so a started run can be paired with
+// the record that ended it. The tab is always the last thing in a detail, so
+// the last "tab " wins over any earlier text that happens to contain it.
+func (r runRecord) runRef() string {
+	if i := strings.LastIndex(r.Detail, "tab "); i >= 0 && (i == 0 || r.Detail[i-1] == ' ') {
+		if id := refID(r.Detail[i+len("tab "):]); id != "" {
+			return "tab " + id
+		}
 	}
-	rest := r.Detail[i+len("workspace "):]
+	if i := strings.Index(r.Detail, "workspace "); i >= 0 {
+		if id := refID(r.Detail[i+len("workspace "):]); id != "" {
+			return "workspace " + id
+		}
+	}
+	return ""
+}
+
+func refID(rest string) string {
 	if j := strings.IndexAny(rest, " ;"); j >= 0 {
 		rest = rest[:j]
 	}
@@ -377,7 +388,7 @@ func appendRunLog(path string, rec runRecord) error {
 }
 
 // markInterrupted records runs that were still open when the daemon last
-// stopped: a started record with no later record for its workspace. Manual
+// stopped: a started record with no later record for its tab. Manual
 // runs are unwatched by design and never get a closing record, so they are
 // skipped. The appended records close the runs out, so a later start does not
 // report them twice.
@@ -398,35 +409,36 @@ func markInterrupted(path string) error {
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
 			continue
 		}
-		ws := r.workspaceID()
-		if ws == "" {
+		ref := r.runRef()
+		if ref == "" {
 			continue
 		}
 		if r.Status == "started" {
 			if r.Trigger == triggerManual {
 				continue
 			}
-			if _, dup := open[ws]; !dup {
-				order = append(order, ws)
+			if _, dup := open[ref]; !dup {
+				order = append(order, ref)
 			}
-			open[ws] = r
+			open[ref] = r
 			continue
 		}
-		delete(open, ws)
+		delete(open, ref)
 	}
 	scanErr := sc.Err()
 	f.Close()
 	if scanErr != nil {
 		return scanErr
 	}
-	for _, ws := range order {
-		r, ok := open[ws]
+	for _, ref := range order {
+		r, ok := open[ref]
 		if !ok {
 			continue
 		}
+		delete(open, ref)
 		if err := appendRunLog(path, runRecord{
 			At: time.Now(), Action: r.Action, Kind: r.Kind,
-			Status: "interrupted", Detail: "workspace " + ws,
+			Status: "interrupted", Detail: ref,
 		}); err != nil {
 			return err
 		}

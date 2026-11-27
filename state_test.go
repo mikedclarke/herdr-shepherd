@@ -297,22 +297,66 @@ func TestMarkInterruptedClosesDanglingRuns(t *testing.T) {
 	}
 }
 
+// The daemon's agent records name the run's tab, as runAgent writes them.
+func TestMarkInterruptedPairsByTab(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.jsonl")
+	write := func(r runRecord) {
+		if err := appendRunLog(path, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	write(runRecord{At: now, Action: "old-run", Kind: KindRoutine, Status: "completed", Detail: "session finished; workspace ws9"})
+	write(runRecord{At: now, Action: "nightly-report", Kind: KindRoutine, Status: "started", Detail: "tab w1:t2"})
+	write(runRecord{At: now, Action: "nightly-report", Kind: KindRoutine, Status: "completed", Detail: "session finished; closed; tab w1:t2"})
+	write(runRecord{At: now, Action: "nightly-report", Kind: KindRoutine, Status: "started", Detail: "tab w1:t3"})
+	write(runRecord{At: now, Action: "watcher", Kind: KindRoutine, Status: "started", Detail: "tab w1:t4"})
+	write(runRecord{At: now, Action: "watcher", Kind: KindRoutine, Status: "error", Detail: "agent wait: tab gone; tab w1:t4"})
+	write(runRecord{At: now, Action: "hourly-check", Kind: KindHeartbeat, Status: "started", Detail: "tab w1:t5", Trigger: triggerManual})
+
+	if err := markInterrupted(path); err != nil {
+		t.Fatal(err)
+	}
+	recs := readRunLog(t, path)
+	if len(recs) != 8 {
+		t.Fatalf("expected one appended record, got %d: %+v", len(recs)-7, recs[7:])
+	}
+	last := recs[7]
+	if last.Status != "interrupted" || last.Action != "nightly-report" || last.Detail != "tab w1:t3" {
+		t.Fatalf("got %+v", last)
+	}
+
+	if err := markInterrupted(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRunLog(t, path); len(got) != 8 {
+		t.Errorf("a second scan should append nothing, got %d records", len(got))
+	}
+}
+
 func TestMarkInterruptedMissingFile(t *testing.T) {
 	if err := markInterrupted(filepath.Join(t.TempDir(), "runs.jsonl")); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestRunRecordWorkspaceID(t *testing.T) {
+func TestRunRecordRunRef(t *testing.T) {
 	cases := map[string]string{
-		"workspace ws1":                          "ws1",
-		"session finished; workspace ws1":        "ws1",
-		"agent exited; closed workspace; ws1":    "",
-		"session finished; closed workspace; wo": "",
-		"timed out after 30m":                    "",
+		"tab t1":                                   "tab t1",
+		"tab w1:t2":                                "tab w1:t2",
+		"session finished; closed; tab w1:t2":      "tab w1:t2",
+		"agent wait: tab gone; tab w1:t4":          "tab w1:t4",
+		"pane closed during run; tab 5f3a":         "tab 5f3a",
+		"could not stab a guess":                   "",
+		"workspace ws1":                            "workspace ws1",
+		"session finished; workspace ws1":          "workspace ws1",
+		"agent exited; closed workspace; ws1":      "",
+		"session finished; closed workspace; wo":   "",
+		"timed out after 30m":                      "",
+		"watch window exceeded; session left open": "",
 	}
 	for detail, want := range cases {
-		if got := (runRecord{Detail: detail}).workspaceID(); got != want {
+		if got := (runRecord{Detail: detail}).runRef(); got != want {
 			t.Errorf("%q: got %q, want %q", detail, got, want)
 		}
 	}
